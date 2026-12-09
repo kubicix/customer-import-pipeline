@@ -23,8 +23,8 @@ by the API, and a Blazor UI sits on top of it.
   enforced by architecture tests (NetArchTest).
 - **Production concerns.** JWT auth with Admin/Operator roles and per-owner access, rate limiting, RFC 9457
   ProblemDetails errors, structured JSON logs, health checks, OpenAPI + Scalar docs, CI.
-- **Deployable to Azure.** The same images run on Azure Container Apps, defined three ways: an `az` CLI script,
-  Terraform and Bicep.
+- **Deployed to Azure.** The same images run on Azure Container Apps with PostgreSQL Flexible Server, Key Vault and
+  managed identity, defined in Terraform and Bicep ([architecture diagram](#deploying-to-azure)).
 
 ## Documentation
 
@@ -197,7 +197,11 @@ user; an Operator sees only their own jobs, an Admin sees all of them.
 
 ## Deploying to Azure
 
-The application also runs on Microsoft Azure without code changes: the same four images from Docker Compose.
+The system has been deployed to Microsoft Azure and tested end to end there: the 10,000-row sample imported with the
+same result as locally (9,500 / 300 / 200). No application code changes: Azure runs the same four images as Docker
+Compose.
+
+![Azure architecture](docs/images/azure-architecture.png)
 
 | Component | Azure service |
 |---|---|
@@ -208,16 +212,39 @@ The application also runs on Microsoft Azure without code changes: the same four
 | Uploaded files | Azure Files share mounted into Api and Worker |
 | Images | Azure Container Registry, pulled with a managed identity (no registry password) |
 | Secrets | Azure Key Vault; apps hold a vault reference and read it with the managed identity |
+| Logs | Log Analytics workspace attached to the Container Apps environment |
 
-The stack is defined three ways:
+**No secrets in config.** One user-assigned managed identity holds two roles, `AcrPull` on the registry and
+`Key Vault Secrets User` on the vault. The connection string, JWT key and seed passwords exist only in Key Vault;
+the apps reference them by URI.
 
-- **`az` CLI script:** [scripts/azure/deploy.ps1](scripts/azure/deploy.ps1), with Key Vault, secrets and the role
-  assignment in [scripts/azure/keyvault.bicep](scripts/azure/keyvault.bicep).
-- **Terraform:** [infra/terraform](infra/terraform).
-- **Bicep:** [infra/bicep](infra/bicep).
+### Infrastructure as code
 
-Passwords and the JWT key are generated on the first run and kept out of git (a local `.env` or the Terraform
-state). See [infra/README.md](infra/README.md) for the steps.
+The same stack is defined with both Terraform and Bicep (each was deployed to its own resource group), plus a
+step-by-step `az` CLI script. On a Free Trial subscription only one Container Apps environment is allowed, so the
+Terraform and Bicep stacks attach to the environment created by the CLI script; everything else is their own.
+
+| Tool | Where | Notes |
+|---|---|---|
+| Terraform | [infra/terraform](infra/terraform) | `azurerm` 4.x + `azapi` 2.x; passwords from `random_password`, images and Migrator run via `terraform_data` in dependency order |
+| Bicep | [infra/bicep](infra/bicep) | Incremental three-pass deployment: infrastructure, Migrator job, then the apps |
+| `az` CLI | [scripts/azure/deploy.ps1](scripts/azure/deploy.ps1) | Imperative version, with [keyvault.bicep](scripts/azure/keyvault.bicep) for the vault and role |
+
+Deploying with Terraform:
+
+```powershell
+cd infra\terraform
+$env:ARM_SUBSCRIPTION_ID = az account show --query id -o tsv
+terraform init
+terraform plan -var "image_tag=$(git rev-parse --short HEAD)" -out tfplan
+terraform apply tfplan
+terraform output web_url
+```
+
+Generated passwords stay in the local Terraform state or a git-ignored `.env`, never in the repository. Details,
+Bicep steps and teardown are in [infra/README.md](infra/README.md). The diagram is generated from
+[docs/diagrams/azure_architecture.py](docs/diagrams/azure_architecture.py) with the
+[diagrams](https://diagrams.mingrammer.com/) library.
 
 ## Tests
 
