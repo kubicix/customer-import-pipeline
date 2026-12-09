@@ -1,0 +1,55 @@
+@using System.Globalization
+@* Progress of one job: a bar plus the figures in words. Reused by the detail page. *@
+@{
+    var view = Describe(Job);
+}
+<div class="ip ip-@ImportStatus.Key(Job.Status)">
+    <div class="ip-track@(view.Indeterminate ? " is-indeterminate" : "")" role="progressbar"
+         aria-label="@($"{Job.FileName} ilerlemesi")" aria-valuemin="0" aria-valuemax="100"
+         aria-valuenow="@(view.Indeterminate ? null : view.Width.ToString("0.#", CultureInfo.InvariantCulture))"
+         aria-valuetext="@view.Text">
+        <div class="ip-fill" style="width: @(view.Width.ToString("0.#", CultureInfo.InvariantCulture))%"></div>
+    </div>
+    <div class="ip-text">
+        <span class="ip-pct">@view.Text</span>
+        @if (view.Detail is not null)
+        {
+            <span class="ip-detail">@view.Detail</span>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public ImportJobDto Job { get; set; } = default!;
+
+    internal sealed record ProgressView(decimal Width, bool Indeterminate, string Text, string? Detail);
+
+    /// <summary>What the bar and its words show. A job whose rows are not counted yet has no percentage to give.</summary>
+    internal static ProgressView Describe(ImportJobDto job)
+    {
+        switch (job.Status)
+        {
+            case ImportStatus.Pending:
+                return new ProgressView(0, false, "Sırada bekliyor", null);
+            case ImportStatus.Completed:
+            case ImportStatus.PartiallyCompleted:
+                return new ProgressView(100, false, DisplayFormat.Percent(100), RowsDetail(job));
+        }
+
+        if (job.TotalRows is null)
+        {
+            return job.Status == ImportStatus.Processing
+                ? new ProgressView(100, true, "Satırlar sayılıyor", null)
+                : new ProgressView(0, false, DisplayFormat.None, null);
+        }
+
+        var width = Math.Clamp(job.ProgressPercent, 0, 100);
+        return new ProgressView(width, false, DisplayFormat.Percent(width), RowsDetail(job));
+    }
+
+    private static string? RowsDetail(ImportJobDto job) =>
+        job.TotalRows is { } total
+            ? $"{DisplayFormat.Count(job.ProcessedRows)} / {DisplayFormat.Count(total)} satır"
+            : null;
+}

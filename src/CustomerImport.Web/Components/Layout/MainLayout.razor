@@ -1,0 +1,118 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject AuthSession Session
+@inject NavigationManager Nav
+
+@if (!_ready)
+{
+    <div class="app-loading" role="status" aria-live="polite">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Medium" />
+        <span>Oturum kontrol ediliyor…</span>
+    </div>
+}
+else
+{
+    <MudLayout>
+        <MudAppBar Elevation="0" Class="app-bar">
+            <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start"
+                           OnClick="ToggleDrawer" aria-label="Menüyü aç veya kapat" aria-expanded="@(_drawerOpen ? "true" : "false")" />
+            <a href="" class="brand" aria-label="Müşteri Aktarım ana sayfa">
+                <BrandMark />
+                <span class="brand-name">Müşteri Aktarım</span>
+            </a>
+            <MudSpacer />
+            <AuthorizeView>
+                <Authorized>
+                    <div class="user-chip" aria-label="Oturum açan kullanıcı">
+                        <MudIcon Icon="@Icons.Material.Outlined.AccountCircle" Size="Size.Small" aria-hidden="true" />
+                        <span class="user-name">@context.User.Identity?.Name</span>
+                        <span class="user-role">@RoleLabel(Session.Role)</span>
+                    </div>
+                </Authorized>
+            </AuthorizeView>
+            <MudButton Variant="Variant.Text" Color="Color.Inherit" StartIcon="@Icons.Material.Filled.Logout"
+                       OnClick="SignOutAsync" Class="sign-out">
+                <span class="sign-out-label">Çıkış yap</span>
+            </MudButton>
+        </MudAppBar>
+
+        <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Elevation="0"
+                   Variant="DrawerVariant.Responsive" Class="app-drawer" aria-label="Ana menü">
+            <MudNavMenu Class="pt-3">
+                <MudNavLink Href="" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Home">Ana sayfa</MudNavLink>
+                <MudNavLink Href="imports" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.UploadFile">İçe aktarmalar</MudNavLink>
+            </MudNavMenu>
+        </MudDrawer>
+
+        <MudMainContent>
+            <main id="main" class="app-main">
+                @Body
+            </main>
+        </MudMainContent>
+    </MudLayout>
+}
+
+@code {
+    private bool _ready;
+    private bool _drawerOpen = true;
+
+    protected override void OnInitialized() => Session.Changed += OnSessionChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Here and not in OnInitialized: the stored session is read through JS interop.
+        if (!firstRender)
+        {
+            return;
+        }
+
+        await Session.RestoreAsync();
+        if (!Session.IsAuthenticated)
+        {
+            RedirectToLogin();
+            return;
+        }
+
+        _ready = true;
+        StateHasChanged();
+    }
+
+    public void Dispose() => Session.Changed -= OnSessionChanged;
+
+    internal static string RoleLabel(string? role) => role switch
+    {
+        "Admin" => "Yönetici",
+        "Operator" => "Operatör",
+        _ => role ?? "",
+    };
+
+    private void ToggleDrawer() => _drawerOpen = !_drawerOpen;
+
+    private async Task SignOutAsync()
+    {
+        _ready = false;
+        await Session.SignOutAsync();
+        Nav.NavigateTo("login");
+    }
+
+    // A 401 from any Api call signs the session out; send the user to the login page with the reason.
+    private void OnSessionChanged()
+    {
+        if (_ready && !Session.IsAuthenticated)
+        {
+            _ready = false;
+            _ = InvokeAsync(RedirectToLogin);
+        }
+    }
+
+    private void RedirectToLogin()
+    {
+        var current = "/" + Nav.ToBaseRelativePath(Nav.Uri);
+        var query = new Dictionary<string, object?>
+        {
+            ["expired"] = Session.SessionExpired ? true : null,
+            ["returnUrl"] = current == "/" ? null : current,
+        };
+        Nav.NavigateTo(Nav.GetUriWithQueryParameters(Nav.ToAbsoluteUri("login").ToString(), query));
+    }
+}

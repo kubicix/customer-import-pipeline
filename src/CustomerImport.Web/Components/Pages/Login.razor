@@ -1,0 +1,144 @@
+@page "/login"
+@layout AuthLayout
+@using System.ComponentModel.DataAnnotations
+@inject ImportApiClient Api
+@inject AuthSession Session
+@inject NavigationManager Nav
+
+<PageTitle>Giriş yap | Müşteri Aktarım</PageTitle>
+
+<div class="login-shell">
+    <section class="login-intro">
+        <div class="login-brand">
+            <BrandMark />
+            <span>Müşteri Aktarım</span>
+        </div>
+        <p class="login-lede">
+            Müşteri listelerini CSV olarak yükleyin. Her satır doğrulanır, mükerrer kayıtlar ayıklanır, hatalı
+            satırlar indirilebilir bir rapora dönüşür.
+        </p>
+    </section>
+
+    <main class="login-panel">
+        <MudPaper Elevation="0" Class="login-card">
+            <h1 class="login-title" tabindex="-1">Giriş yap</h1>
+            <p class="login-hint">Size verilen kullanıcı adı ve şifreyle oturum açın.</p>
+
+            <div aria-live="polite">
+                @if (_error is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="alert">@_error</MudAlert>
+                }
+                else if (Expired)
+                {
+                    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4">@ApiErrorMessages.SessionExpired</MudAlert>
+                }
+            </div>
+
+            <EditForm Model="_model" OnValidSubmit="SignInAsync" FormName="login">
+                <DataAnnotationsValidator />
+                <MudStack Spacing="4">
+                    <MudTextField @bind-Value="_model.UserName" For="@(() => _model.UserName)" Label="Kullanıcı adı"
+                                  Variant="Variant.Outlined" AutoFocus="true" Disabled="_busy"
+                                  autocomplete="username" autocapitalize="none" spellcheck="false" />
+                    <MudTextField @bind-Value="_model.Password" For="@(() => _model.Password)" Label="Şifre"
+                                  Variant="Variant.Outlined" Disabled="_busy"
+                                  InputType="@(_showPassword ? InputType.Text : InputType.Password)"
+                                  Adornment="Adornment.End"
+                                  AdornmentIcon="@(_showPassword ? Icons.Material.Outlined.VisibilityOff : Icons.Material.Outlined.Visibility)"
+                                  AdornmentAriaLabel="@(_showPassword ? "Şifreyi gizle" : "Şifreyi göster")"
+                                  OnAdornmentClick="TogglePassword" autocomplete="current-password" />
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary"
+                               Size="Size.Large" FullWidth="true" Disabled="_busy" Class="login-submit">
+                        @if (_busy)
+                        {
+                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-3" aria-hidden="true" />
+                            <span>Giriş yapılıyor…</span>
+                        }
+                        else
+                        {
+                            <span>Giriş yap</span>
+                        }
+                    </MudButton>
+                </MudStack>
+            </EditForm>
+        </MudPaper>
+    </main>
+</div>
+
+@code {
+    private readonly LoginModel _model = new();
+    private bool _busy;
+    private bool _showPassword;
+    private string? _error;
+
+    [SupplyParameterFromQuery]
+    public bool Expired { get; set; }
+
+    [SupplyParameterFromQuery]
+    public string? ReturnUrl { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // Already signed in in this tab (e.g. the login page was refreshed): go straight on.
+        await Session.RestoreAsync();
+        if (Session.IsAuthenticated)
+        {
+            Nav.NavigateTo(SafeReturnUrl(ReturnUrl));
+        }
+    }
+
+    private void TogglePassword() => _showPassword = !_showPassword;
+
+    private async Task SignInAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var response = await Api.LoginAsync(_model.UserName, _model.Password, CancellationToken.None);
+            if (response is null)
+            {
+                _error = ApiErrorMessages.InvalidCredentials;
+                return;
+            }
+
+            await Session.SignInAsync(response, _model.UserName);
+            Nav.NavigateTo(SafeReturnUrl(ReturnUrl));
+        }
+        catch (ApiException ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Only a path inside this app (open redirect guard). "//host" leaves it, and so does "/<TAB>/host": browsers drop
+    // tab and newline characters and read a backslash as "/" while parsing a URL, so any whitespace, control character
+    // or backslash is refused outright. The login page itself is refused too, so a signed-in user never loops to it.
+    internal static string SafeReturnUrl(string? returnUrl) =>
+        returnUrl is { Length: > 0 } url
+            && url[0] == '/'
+            && !url.StartsWith("//", StringComparison.Ordinal)
+            && !url.Any(c => c == '\\' || char.IsWhiteSpace(c) || char.IsControl(c))
+            && !url.StartsWith("/login", StringComparison.Ordinal)
+            ? url
+            : "/";
+
+    private sealed class LoginModel
+    {
+        [Required(ErrorMessage = "Kullanıcı adı zorunludur.")]
+        public string UserName { get; set; } = "";
+
+        [Required(ErrorMessage = "Şifre zorunludur.")]
+        public string Password { get; set; } = "";
+    }
+}

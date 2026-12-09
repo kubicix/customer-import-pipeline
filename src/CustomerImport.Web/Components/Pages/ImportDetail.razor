@@ -1,0 +1,550 @@
+@page "/imports/{Id:guid}"
+@using System.Globalization
+@using Microsoft.Extensions.Options
+@implements IAsyncDisposable
+@inject ImportApiClient Api
+@inject AuthSession Session
+@inject BrowserTime Time
+@inject IJSRuntime JS
+@inject IOptions<ApiOptions> ApiSettings
+
+<PageTitle>@(_job is null ? "İş ayrıntısı" : _job.FileName) | Müşteri Aktarım</PageTitle>
+
+<nav class="crumb" aria-label="Konum">
+    <a href="imports"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" aria-hidden="true" /><span>İçe aktarmalar</span></a>
+</nav>
+
+@if (_notFound)
+{
+    <div class="jobs-empty">
+        <MudIcon Icon="@Icons.Material.Outlined.SearchOff" Class="jobs-empty-icon" aria-hidden="true" />
+        <h1 class="jobs-empty-title page-title" tabindex="-1">İş bulunamadı</h1>
+        <p>Aradığınız iş yok ya da bu hesapla görüntüleme yetkiniz yok. Bağlantıyı kontrol edin ya da işler listesine dönün.</p>
+        <MudButton Href="imports" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Outlined.UploadFile">İçe aktarmalara dön</MudButton>
+    </div>
+}
+else if (_job is null)
+{
+    @if (_loadError is not null)
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="alert">
+            <span>İş yüklenemedi. @_loadError</span>
+            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" OnClick="RetryAsync" Class="ml-2">Tekrar dene</MudButton>
+        </MudAlert>
+    }
+    else
+    {
+        <div class="jobs-loading" role="status">
+            <MudProgressCircular Indeterminate="true" Size="Size.Small" Color="Color.Primary" />
+            <span>İş yükleniyor…</span>
+        </div>
+    }
+}
+else
+{
+    var job = _job;
+    var active = ImportStatus.IsActive(job.Status);
+
+    <header class="detail-header">
+        <div class="detail-title">
+            <h1 class="page-title detail-name" tabindex="-1">@job.FileName</h1>
+            <p class="detail-meta">
+                <span>@job.JobNumber</span>
+                <span>@DisplayFormat.FileSize(job.FileSizeBytes)</span>
+            </p>
+        </div>
+        <StatusChip Status="@job.Status" />
+    </header>
+
+    @if (_pollError is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="alert">
+            Güncel durum alınamadı, yeniden deneniyor. @_pollError
+        </MudAlert>
+    }
+
+    @if (job.Status == ImportStatus.Failed)
+    {
+        <div class="failure-box" role="alert">
+            <MudIcon Icon="@Icons.Material.Filled.ReportProblem" Class="failure-icon" aria-hidden="true" />
+            <div class="failure-body">
+                <h2 class="failure-title">İş tamamlanamadı</h2>
+                <p>@FailureText(job)</p>
+                @if (!string.IsNullOrWhiteSpace(job.FailureReason) && job.FailureReason != FailureText(job))
+                {
+                    <p class="failure-detail">@job.FailureReason</p>
+                }
+                @if (job.FailureCode is not null)
+                {
+                    <p class="failure-code"><code>@job.FailureCode</code></p>
+                }
+                <p class="failure-note">Aşağıdaki sayılar, işin durduğu ana kadar işlenen satırları gösterir.</p>
+            </div>
+        </div>
+    }
+
+    <SummaryCards Job="job" Summary="@(active ? null : _summary)" />
+
+    <section class="timeline-card" aria-labelledby="timeline-title">
+        <h2 id="timeline-title" class="sr-only">Zaman çizelgesi</h2>
+        <ol class="timeline">
+            @foreach (var step in JobTimeline.For(job))
+            {
+                <li class="@StepClass(step)">
+                    <MudIcon Icon="@StepIcon(step)"
+                             Size="Size.Small" Class="tl-icon" aria-hidden="true" />
+                    <span class="tl-label">@step.Label</span>
+                    <span class="tl-time">
+                        @if (step.At is { } at)
+                        {
+                            <time datetime="@at.ToString("O", CultureInfo.InvariantCulture)">@Time.Format(at)</time>
+                        }
+                        else
+                        {
+                            <span>Bekleniyor</span>
+                        }
+                    </span>
+                </li>
+            }
+        </ol>
+        @if (active)
+        {
+            <ImportProgress Job="job" />
+            <p class="muted tl-live">İş sürerken sayılar her 2 saniyede bir kendiliğinden güncellenir.</p>
+        }
+    </section>
+
+    @if (_summaryError is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="alert">
+            <span>Özet alınamadı; süre, hız ve hata dağılımı gösterilemiyor. @_summaryError</span>
+            <MudButton Variant="Variant.Text" Color="Color.Inherit" Size="Size.Small" OnClick="RetrySummaryAsync" Class="ml-2">Tekrar dene</MudButton>
+        </MudAlert>
+    }
+
+    @if (!active && ErrorRows > 0 && _summary is not null)
+    {
+        <section class="panel" aria-labelledby="breakdown-title">
+            <h2 id="breakdown-title" class="section-title">Hata dağılımı</h2>
+            <ErrorBreakdown Items="_summary.ErrorBreakdown" />
+        </section>
+    }
+
+    <section class="panel report" aria-labelledby="report-title">
+        <div class="report-text">
+            <h2 id="report-title" class="section-title">Hata raporu</h2>
+            <p id="report-hint" class="muted">@ReportHint(job, active)</p>
+        </div>
+        <div class="report-actions">
+            <MudSelect T="string" Label="Ayraç" @bind-Value="_delimiter" Variant="Variant.Outlined" Margin="Margin.Dense"
+                       Disabled="@(!CanDownload(job, active))" Class="report-delimiter">
+                @foreach (var option in ErrorReport.Delimiters)
+                {
+                    <MudSelectItem T="string" Value="@option.Value">@option.Label</MudSelectItem>
+                }
+            </MudSelect>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Download"
+                       Disabled="@(!CanDownload(job, active) || _downloading)" OnClick="DownloadAsync"
+                       aria-describedby="report-hint" Class="report-button">
+                @(_downloading ? "İndiriliyor…" : "Hata raporunu indir (CSV)")
+            </MudButton>
+        </div>
+        @if (_downloadError is not null)
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="report-feedback" role="alert">@_downloadError</MudAlert>
+        }
+        else if (_downloadNotice is not null)
+        {
+            <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true" Class="report-feedback" role="status">@_downloadNotice</MudAlert>
+        }
+    </section>
+
+    @if (!active && ErrorRows > 0)
+    {
+        <ErrorTable @key="job.Id" JobId="job.Id" ValidationRows="job.FailedRows" DuplicateRows="job.DuplicateRows" />
+    }
+    else if (!active)
+    {
+        var none = ErrorReport.NoErrors(job.Status);
+        <div class="jobs-empty">
+            <MudIcon Icon="@(job.Status == ImportStatus.Failed ? Icons.Material.Outlined.Info : Icons.Material.Outlined.CheckCircleOutline)"
+                     Class="jobs-empty-icon" aria-hidden="true" />
+            <h2 class="jobs-empty-title">@none.Title</h2>
+            <p>@none.Text</p>
+        </div>
+    }
+    else
+    {
+        <p class="muted">Hatalı satırlar ve hata dağılımı, iş bittiğinde burada listelenir.</p>
+    }
+
+    <div class="sr-only" role="status" aria-live="polite">@_announcement</div>
+}
+
+@code {
+    [Parameter]
+    public Guid Id { get; set; }
+
+    private readonly CancellationTokenSource _cts;
+    // Taken once: reading _cts.Token after DisposeAsync would throw, and an answer can arrive after the page was left.
+    private readonly CancellationToken _ct;
+    // Everything below that belongs to one job is cleared by ResetJobState when the page is given another Id.
+    private JobScope? _scope;
+    private bool _started;
+    private PeriodicTimer? _timer;
+    private Task _polling = Task.CompletedTask;
+    private IJSObjectReference? _download;
+    private ImportJobDto? _job;
+    private ImportSummaryDto? _summary;
+    private bool _notFound;
+    private string? _loadError;
+    private string? _pollError;
+    private string? _summaryError;
+    private string _delimiter = ErrorReport.DefaultDelimiter;
+    private bool _downloading;
+    private string? _downloadError;
+    private string? _downloadNotice;
+    private string _announcement = "";
+
+    public ImportDetail()
+    {
+        _cts = new CancellationTokenSource();
+        _ct = _cts.Token;
+    }
+
+    private int ErrorRows => _job is null ? 0 : _job.FailedRows + _job.DuplicateRows;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // Here and not in OnInitializedAsync: the date formatting goes through JS interop.
+        _started = true;
+        await LoadJobAsync();
+    }
+
+    // The router keeps this instance when only the id in the URL changes (a history jump from one job to another).
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_started && JobScope.NeedsSwitch(_scope, Id))
+        {
+            await LoadJobAsync();
+        }
+    }
+
+    private async Task LoadJobAsync()
+    {
+        ResetJobState();
+        _scope = new JobScope(Id, _ct);
+        await RetryAsync();
+    }
+
+    /// <summary>Forgets the previous job entirely: its scope (cancelling every request still in flight), timer and figures.</summary>
+    private void ResetJobState()
+    {
+        _scope?.Dispose();
+        _scope = null;
+        _timer?.Dispose();
+        _timer = null;
+        _polling = Task.CompletedTask;
+        _job = null;
+        _summary = null;
+        _notFound = false;
+        _loadError = _pollError = _summaryError = null;
+        _downloading = false;
+        _downloadError = _downloadNotice = null;
+        _announcement = "";
+    }
+
+    private async Task RetryAsync()
+    {
+        if (_scope is not { } scope)
+        {
+            return;
+        }
+
+        _loadError = null;
+        if (await RefreshAsync(scope))
+        {
+            StartPolling(scope);
+        }
+    }
+
+    // The job is polled only while it is active (2 s); the summary is fetched once, when the job is seen to be over.
+    private void StartPolling(JobScope scope)
+    {
+        if (!ReferenceEquals(scope, _scope) || _timer is not null || _job is null || !ImportStatus.IsActive(_job.Status))
+        {
+            return;
+        }
+
+        _timer = new PeriodicTimer(ImportPolling.WhileActive);
+        _polling = PollAsync(_timer, scope);
+    }
+
+    private async Task PollAsync(PeriodicTimer timer, JobScope scope)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(scope.Token))
+            {
+                if (!await RefreshAsync(scope))
+                {
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            // The page was left.
+        }
+    }
+
+    /// <summary>Loads the job. Returns true while it should keep being polled (still active, or a failure that may pass).</summary>
+    private async Task<bool> RefreshAsync(JobScope scope)
+    {
+        // An answer for a job the page has since been switched away from must not land: every await is followed by a
+        // check of the scope's token, which ResetJobState cancels.
+        var ct = scope.Token;
+        try
+        {
+            var job = await Api.GetAsync(scope.Id, ct);
+            ct.ThrowIfCancellationRequested();
+            if (job is null)
+            {
+                // Missing, or somebody else's job (the Api answers both with 404): one calm page, no retry.
+                _notFound = true;
+                _job = null;
+                await InvokeAsync(StateHasChanged);
+                return false;
+            }
+
+            await Time.PrepareAsync(JobTimeline.Instants(job));
+            ct.ThrowIfCancellationRequested();
+            var first = _job is null;
+            var wasActive = _job is not null && ImportStatus.IsActive(_job.Status);
+            _job = job;
+            _pollError = null;
+            var active = ImportStatus.IsActive(job.Status);
+            var justEnded = wasActive && !active;
+            if (justEnded)
+            {
+                _announcement = $"İş bitti: {ImportStatus.Label(job.Status)}.";
+                // The snapshot taken while the job ran must not outlive it if the final fetch fails.
+                _summary = null;
+            }
+
+            // Never on every poll tick: the summary scans the error rows. Once on load, once when the job ends.
+            if (first || justEnded)
+            {
+                await LoadSummaryAsync(scope);
+            }
+
+            ct.ThrowIfCancellationRequested();
+            await InvokeAsync(StateHasChanged);
+            return active;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The page was left while a request was in flight: nothing to show.
+            return false;
+        }
+        catch (ApiException) when (ct.IsCancellationRequested)
+        {
+            // Failed for a job the page has been switched away from.
+            return false;
+        }
+        catch (ApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            // AuthSession is already signed out; the shell is sending the user to the login page.
+            return false;
+        }
+        catch (ApiException ex)
+        {
+            if (_job is null)
+            {
+                _loadError = ex.Message;
+            }
+            else
+            {
+                _pollError = ex.Message;
+            }
+
+            await InvokeAsync(StateHasChanged);
+            return _job is not null && ImportStatus.IsActive(_job.Status);
+        }
+    }
+
+    private async Task LoadSummaryAsync(JobScope scope)
+    {
+        _summaryError = null;
+        try
+        {
+            var summary = await Api.GetSummaryAsync(scope.Id, scope.Token);
+            if (!scope.Token.IsCancellationRequested)
+            {
+                _summary = summary;
+            }
+        }
+        catch (ApiException) when (scope.Token.IsCancellationRequested)
+        {
+            // Failed for a job the page has been switched away from.
+        }
+        catch (ApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            // Signed out already; the shell takes the user to the login page.
+        }
+        catch (ApiException ex)
+        {
+            _summaryError = ex.Message;
+        }
+    }
+
+    private async Task RetrySummaryAsync()
+    {
+        if (_scope is { } scope)
+        {
+            await LoadSummaryAsync(scope);
+        }
+    }
+
+    private static string StepClass(TimelineStep step) =>
+        "tl-step" + (step.At is null ? " is-pending" : " is-done") + (step.Failed ? " is-failed" : "");
+
+    private static string StepIcon(TimelineStep step)
+    {
+        if (step.Failed)
+        {
+            return Icons.Material.Filled.Cancel;
+        }
+
+        return step.At is null ? Icons.Material.Outlined.RadioButtonUnchecked : Icons.Material.Filled.CheckCircle;
+    }
+
+    private static string FailureText(ImportJobDto job) =>
+        job.FailureCode is null && string.IsNullOrWhiteSpace(job.FailureReason)
+            ? "Başarısızlık nedeni bildirilmedi."
+            : ApiErrorMessages.For(job.FailureCode, job.FailureReason);
+
+    private static bool CanDownload(ImportJobDto job, bool active) => !active && job.FailedRows + job.DuplicateRows > 0;
+
+    private static string ReportHint(ImportJobDto job, bool active)
+    {
+        if (active)
+        {
+            return "Rapor, iş bittikten sonra indirilebilir.";
+        }
+
+        var rows = job.FailedRows + job.DuplicateRows;
+        return rows == 0
+            ? ErrorReport.NoErrors(job.Status).ReportHint
+            : $"Hatalı ve mükerrer {DisplayFormat.Count(rows)} satırın tamamı tek bir CSV dosyası olarak iner. Türkçe Excel hücreleri noktalı virgülle ayırır.";
+    }
+
+    private async Task DownloadAsync()
+    {
+        if (_job is not { } job || _scope is not { } scope || _downloading)
+        {
+            return;
+        }
+
+        _downloading = true;
+        _downloadError = null;
+        _downloadNotice = null;
+        // Both the request and the file name come from the same job object, never from the page's current Id.
+        var fileName = ErrorReport.FileName(job.JobNumber);
+        try
+        {
+            var failure = await RunDownloadAsync(job.Id, fileName, scope.Token);
+            if (scope.Token.IsCancellationRequested)
+            {
+                // The page was switched to another job meanwhile; nothing of this answer belongs on it.
+                return;
+            }
+
+            if (failure is null)
+            {
+                _downloadNotice = $"{fileName} için indirme başlatıldı.";
+            }
+            else
+            {
+                _downloadError = failure.Message;
+                if (failure.SessionExpired)
+                {
+                    // The shell sends the user to the login page; the login page explains that the session ran out.
+                    await Session.SignOutAsync(expired: true);
+                }
+            }
+        }
+        finally
+        {
+            if (!scope.Token.IsCancellationRequested)
+            {
+                _downloading = false;
+            }
+        }
+    }
+
+    /// <summary>Hands download.js the token for this one call; null means the browser started the download.</summary>
+    private async Task<ReportFailure?> RunDownloadAsync(Guid jobId, string fileName, CancellationToken ct)
+    {
+        if (Session.AccessToken is not { } token)
+        {
+            return ErrorReport.FailureFor(401);
+        }
+
+        try
+        {
+            _download ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/download.js");
+            // The token overload has no default timeout (a big report over a slow link may take minutes); it ends when the page is left.
+            var status = await _download.InvokeAsync<int>(
+                "downloadErrorReport",
+                ct,
+                [
+                    ApiSettings.Value.PublicBaseUrl!.ToString(),
+                    token,
+                    jobId.ToString("D", CultureInfo.InvariantCulture),
+                    _delimiter,
+                    fileName,
+                ]);
+            return status == 200 ? null : ErrorReport.FailureFor(status);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
+        {
+            return ErrorReport.FailureFor(0);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _cts.CancelAsync();
+        _scope?.Dispose();
+        _timer?.Dispose();
+        try
+        {
+            await _polling;
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected: the loop was cancelled above.
+        }
+
+        try
+        {
+            if (_download is not null)
+            {
+                await _download.DisposeAsync();
+            }
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or OperationCanceledException)
+        {
+            // The circuit is already gone; nothing is left to release.
+        }
+
+        _cts.Dispose();
+    }
+}

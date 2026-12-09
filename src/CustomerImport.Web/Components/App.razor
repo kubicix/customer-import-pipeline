@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/" />
+    <ResourcePreloader />
+    <link rel="stylesheet" href="@Assets["_content/MudBlazor/MudBlazor.min.css"]" />
+    <link rel="stylesheet" href="@Assets["app.css"]" />
+    <link rel="icon" type="image/svg+xml" href="@Assets["favicon.svg"]" />
+    <ImportMap />
+    <HeadOutlet @rendermode="InteractiveNoPrerender" />
+</head>
+
+<body>
+    @* No prerendering: ProtectedSessionStorage needs JS interop, which a prerender pass does not have. *@
+    <Routes @rendermode="InteractiveNoPrerender" />
+
+    <div id="blazor-error-ui" role="alert">
+        Beklenmeyen bir hata oluştu. <a href="" class="reload">Sayfayı yenileyin</a>
+        <button type="button" class="dismiss" aria-label="Kapat">×</button>
+    </div>
+
+    @* Blazor finds this element by id and toggles its components-reconnect-* classes; replaces the English default. *@
+    <div id="components-reconnect-modal" class="reconnect" role="status" aria-live="polite">
+        <p class="reconnect-trying">Bağlantı koptu, yeniden bağlanılıyor…</p>
+        <p class="reconnect-lost">Sunucuyla bağlantı kurulamadı. <a href="">Sayfayı yenileyin</a></p>
+    </div>
+
+    <script src="@Assets["_content/MudBlazor/MudBlazor.min.js"]"></script>
+    <script src="_framework/blazor.web.js"></script>
+</body>
+
+</html>
+
+@code {
+    private static readonly IComponentRenderMode InteractiveNoPrerender = new InteractiveServerRenderMode(prerender: false);
+}

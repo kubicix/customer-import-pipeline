@@ -1,0 +1,66 @@
+@* The figures of one job. Counts come from the polled job itself; duration, speed and success rate only exist in the
+   summary, which is fetched once the job has ended, so they show a dash until then. *@
+<div class="stats-box">
+<dl class="stats" aria-label="İşin sayıları">
+    <div class="stat">
+        <dt>Toplam satır</dt>
+        <dd>@DisplayFormat.Count(Job.TotalRows)</dd>
+    </div>
+    <div class="stat">
+        <dt>İşlenen</dt>
+        <dd>@DisplayFormat.Count(Job.ProcessedRows)</dd>
+    </div>
+    <div class="stat stat-success">
+        <dt>Başarılı</dt>
+        <dd>@DisplayFormat.Count(Job.SuccessRows)</dd>
+        @if (Summary is not null)
+        {
+            <dd class="stat-note">@DisplayFormat.Percent(Summary.SuccessRatePercent) başarı oranı</dd>
+        }
+    </div>
+    <div class="stat stat-failed">
+        <dt>Hatalı</dt>
+        <dd>@DisplayFormat.Count(Job.FailedRows)</dd>
+        <dd class="stat-note">doğrulamayı geçemedi</dd>
+    </div>
+    <div class="stat stat-duplicate">
+        <dt>Mükerrer</dt>
+        <dd>@DisplayFormat.Count(Job.DuplicateRows)</dd>
+        <dd class="stat-note">zaten kayıtlı</dd>
+    </div>
+    <div class="stat">
+        <dt>Süre</dt>
+        <dd>@Value(DisplayFormat.Duration(Summary?.DurationSeconds))</dd>
+    </div>
+    <div class="stat">
+        <dt>Hız</dt>
+        <dd>@Value(DisplayFormat.Rate(Summary?.RowsPerSecond))</dd>
+    </div>
+</dl>
+</div>
+
+@code {
+    // A figure with its unit: the unit ("sn", "satır/sn") is set smaller beside the number so a value never wraps.
+    private static RenderFragment Value(string text) => builder =>
+    {
+        var parts = ValueParts(text);
+        for (var i = 0; i < parts.Count; i++)
+        {
+            builder.OpenElement(0, "span");
+            builder.AddAttribute(1, "class", parts[i].IsUnit ? "stat-unit" : "stat-num");
+            builder.AddContent(2, (i > 0 ? " " : "") + parts[i].Text);
+            builder.CloseElement();
+        }
+    };
+
+    /// <summary>Splits "2 dk 5 sn" into numbers and units; a word with a letter in it is a unit.</summary>
+    internal static IReadOnlyList<(string Text, bool IsUnit)> ValueParts(string text) =>
+        [.. text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(word => (word, word.Any(char.IsLetter)))];
+
+    [Parameter, EditorRequired]
+    public ImportJobDto Job { get; set; } = default!;
+
+    /// <summary>Null until the job has ended (and while the summary is being fetched).</summary>
+    [Parameter]
+    public ImportSummaryDto? Summary { get; set; }
+}

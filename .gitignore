@@ -1,0 +1,32 @@
+# Build output
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+.vs/
+.idea/
+.vscode/
+
+# Local configuration and secrets
+.env
+appsettings.*.local.json
+
+# Local runtime data
+.data/
+
+# Generated large sample files (never committed)
+*_1m.csv
+*_fresh.csv
+
+# Agent tooling
+.remember/
+.superpowers/
+
+# Terraform: local state holds every generated secret
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
+tfplan

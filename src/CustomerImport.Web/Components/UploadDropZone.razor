@@ -1,0 +1,254 @@
+@using System.Globalization
+@using System.Text.Json
+@using Microsoft.Extensions.Options
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+@inject AuthSession Session
+@inject IOptions<ApiOptions> Api
+
+@*
+    The file never passes through this component or the circuit: upload.js reads it from the file input and posts it
+    straight to the Api. Here we only start the upload (handing JS the token for that one call) and show what JS reports.
+*@
+<section class="upload" aria-labelledby="upload-heading">
+    <h2 id="upload-heading" class="sr-only">CSV dosyası yükle</h2>
+
+    <div @ref="_zone" class="upload-zone"
+         role="@(_busy ? "group" : "button")" tabindex="@(_busy ? "-1" : "0")"
+         aria-labelledby="upload-title" aria-describedby="upload-hint" aria-disabled="@(_busy ? "true" : null)">
+        @if (_busy)
+        {
+            <p id="upload-title" class="upload-title upload-file">@_fileName</p>
+            <div class="upload-bar" role="progressbar" aria-label="Yükleme ilerlemesi" aria-valuemin="0" aria-valuemax="100"
+                 aria-valuenow="@_percent.ToString(CultureInfo.InvariantCulture)">
+                <div class="ip-fill" style="width: @(_percent.ToString(CultureInfo.InvariantCulture))%"></div>
+            </div>
+            <p id="upload-hint" class="upload-hint">
+                @(_percent >= 100 ? "Dosya gönderildi, sunucu doğruluyor…" : $"Yükleniyor, %{_percent.ToString(CultureInfo.InvariantCulture)}")
+            </p>
+            @if (UploadProgress.CanCancel(_percent))
+            {
+                <div data-upload-ignore>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Secondary" Size="Size.Small"
+                               StartIcon="@Icons.Material.Outlined.Close" OnClick="CancelAsync">Vazgeç</MudButton>
+                </div>
+            }
+        }
+        else
+        {
+            <MudIcon Icon="@Icons.Material.Outlined.UploadFile" Class="upload-icon" aria-hidden="true" />
+            <p id="upload-title" class="upload-title">CSV dosyasını buraya bırakın</p>
+            <p id="upload-hint" class="upload-hint">
+                ya da <span class="upload-cta">bilgisayarınızdan seçin</span>. En fazla 500 MB, yalnızca .csv uzantılı dosyalar.
+            </p>
+        }
+    </div>
+
+    <input @ref="_input" type="file" accept=".csv,text/csv" hidden tabindex="-1" aria-hidden="true" />
+
+    <div class="upload-feedback">
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" role="alert">@_error</MudAlert>
+        }
+        else if (_success is not null)
+        {
+            <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true">@_success</MudAlert>
+        }
+        else if (_notice is not null)
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">@_notice</MudAlert>
+        }
+    </div>
+
+    <div class="sr-only" role="status" aria-live="polite">@_announcement</div>
+</section>
+
+@code {
+    private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);
+
+    private ElementReference _zone;
+    private ElementReference _input;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<UploadDropZone>? _self;
+    private bool _busy;
+    private int _percent;
+    private string _fileName = "";
+    private string? _error;
+    private string? _success;
+    private string? _notice;
+    private string _announcement = "";
+
+    /// <summary>Raised after the Api accepted a file, so the list can show the new job at once.</summary>
+    [Parameter]
+    public EventCallback OnUploaded { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        _self = DotNetObjectReference.Create(this);
+        _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/upload.js");
+        await _module.InvokeVoidAsync("attachDropZone", _zone, _input, _self);
+    }
+
+    // Everything below is called by upload.js, outside the renderer's context: state changes go through InvokeAsync.
+
+    /// <summary>A file passed the browser-side checks; start sending it.</summary>
+    [JSInvokable]
+    public async Task OnFileSelected(string fileName)
+    {
+        await InvokeAsync(() =>
+        {
+            _error = _success = _notice = null;
+            _busy = true;
+            _percent = 0;
+            _fileName = fileName;
+            _announcement = $"{fileName} yükleniyor.";
+            StateHasChanged();
+        });
+
+        if (!Session.IsAuthenticated)
+        {
+            await ReleaseScriptAsync();
+            await FailAsync(UploadFailure.From(401, null));
+            return;
+        }
+
+        try
+        {
+            // The token is handed over for this one call only; the script uses it for a request header and drops it.
+            var apiBaseUrl = Api.Value.PublicBaseUrl!.ToString();
+            await _module!.InvokeVoidAsync("uploadFile", apiBaseUrl, Session.AccessToken, _input, _self);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
+        {
+            // The script marked the zone busy when it handed us the file; without this it would stay busy for good.
+            await ReleaseScriptAsync();
+            await FailAsync(UploadFailure.From(0, null));
+        }
+    }
+
+    /// <summary>Tells upload.js to accept a new file after we declined or failed to start the upload it was told about.</summary>
+    private async Task ReleaseScriptAsync()
+    {
+        try
+        {
+            await _module!.InvokeVoidAsync("resetUpload", _input);
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or InvalidOperationException or OperationCanceledException)
+        {
+            // The script is unreachable, so it cannot be holding the zone either.
+        }
+    }
+
+    /// <summary>The file was refused in the browser (wrong extension, too big, several files).</summary>
+    [JSInvokable]
+    public Task OnFileRejected(string message) => InvokeAsync(() =>
+    {
+        _busy = false;
+        _success = _notice = null;
+        _error = message;
+        _announcement = message;
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task OnUploadProgress(int percent) => InvokeAsync(() =>
+    {
+        _percent = Math.Clamp(percent, 0, 100);
+        if (_percent == 100)
+        {
+            _announcement = "Dosya gönderildi, sunucu doğruluyor.";
+        }
+
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public async Task OnUploadCompleted(string responseText)
+    {
+        var job = TryReadJob(responseText);
+        await InvokeAsync(() =>
+        {
+            _busy = false;
+            _success = job is null
+                ? "Dosya yüklendi ve kuyruğa alındı."
+                : $"{job.FileName} yüklendi. {job.JobNumber} numaralı iş kuyruğa alındı.";
+            _announcement = _success;
+            StateHasChanged();
+        });
+        await InvokeAsync(() => OnUploaded.InvokeAsync());
+    }
+
+    [JSInvokable]
+    public Task OnUploadFailed(int status, string? responseText) => FailAsync(UploadFailure.From(status, responseText));
+
+    [JSInvokable]
+    public Task OnUploadCancelled() => InvokeAsync(() =>
+    {
+        _busy = false;
+        _notice = "Yükleme iptal edildi.";
+        _announcement = _notice;
+        StateHasChanged();
+    });
+
+    private async Task FailAsync(UploadFailure failure)
+    {
+        await InvokeAsync(() =>
+        {
+            _busy = false;
+            _error = failure.Message;
+            _announcement = failure.Message;
+            StateHasChanged();
+        });
+
+        if (failure.SessionExpired)
+        {
+            // The shell sends the user to the login page; the login page explains that the session ran out.
+            await Session.SignOutAsync(expired: true);
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (_module is not null)
+        {
+            await _module.InvokeVoidAsync("cancelUpload");
+        }
+    }
+
+    private static ImportJobDto? TryReadJob(string responseText)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<ImportJobDto>(responseText, _json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (_module is not null)
+            {
+                // Leaving the page drops a half-sent upload and the drag-and-drop listeners.
+                await _module.InvokeVoidAsync("detachDropZone");
+                await _module.DisposeAsync();
+            }
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or JSException or OperationCanceledException)
+        {
+            // The circuit is already gone; the browser has dropped the page with its listeners.
+        }
+
+        _self?.Dispose();
+    }
+}

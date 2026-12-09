@@ -1,0 +1,223 @@
+@implements IDisposable
+@inject ImportApiClient Api
+
+@* The rejected rows of one job, one server page (50 rows) at a time: "Daha fazla yükle" asks for the next cursor. *@
+<section class="errs" aria-labelledby="errs-title">
+    <div class="errs-toolbar">
+        <div>
+            <h2 id="errs-title" class="section-title">Hatalı satırlar</h2>
+            @if (_listing.IsLoaded && _error is null)
+            {
+                <p class="muted errs-count" role="status">@CountText</p>
+            }
+        </div>
+        <MudSelect T="string" Label="Türe göre süz" Value="_filter" ValueChanged="OnFilterChangedAsync"
+                   Variant="Variant.Outlined" Margin="Margin.Dense" Class="errs-filter">
+            <MudSelectItem T="string" Value="@AllTypes">Tümü (@DisplayFormat.Count(ValidationRows + DuplicateRows))</MudSelectItem>
+            <MudSelectItem T="string" Value="@RowErrorLabels.Validation" Disabled="@(ValidationRows == 0)">
+                @RowErrorLabels.TypeLabel(RowErrorLabels.Validation) (@DisplayFormat.Count(ValidationRows))
+            </MudSelectItem>
+            <MudSelectItem T="string" Value="@RowErrorLabels.Duplicate" Disabled="@(DuplicateRows == 0)">
+                @RowErrorLabels.TypeLabel(RowErrorLabels.Duplicate) (@DisplayFormat.Count(DuplicateRows))
+            </MudSelectItem>
+        </MudSelect>
+    </div>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="alert">
+            <span>Hatalı satırlar yüklenemedi. @_error</span>
+            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" OnClick="LoadAsync" Class="ml-2">Tekrar dene</MudButton>
+        </MudAlert>
+    }
+
+    @if (_listing.Rows.Count > 0)
+    {
+        <div class="errs-card">
+            <table class="errs-table" role="table" aria-label="Hatalı satırlar">
+                <thead role="rowgroup">
+                    <tr role="row">
+                        <th role="columnheader" scope="col" class="col-row">Satır</th>
+                        <th role="columnheader" scope="col" class="col-type">Tür</th>
+                        <th role="columnheader" scope="col" class="col-msg">Hata</th>
+                        <th role="columnheader" scope="col" class="col-raw">Ham satır</th>
+                    </tr>
+                </thead>
+                <tbody role="rowgroup">
+                    @foreach (var row in _listing.Rows)
+                    {
+                        var expanded = _expanded.Contains(row.RowNumber);
+                        <tr role="row" @key="row.RowNumber">
+                            <td role="cell" class="col-row" data-label="Satır">@DisplayFormat.Count(row.RowNumber)</td>
+                            <td role="cell" class="col-type">
+                                <span class="status-chip type-@RowErrorLabels.TypeKey(row.ErrorType)">
+                                    <MudIcon Icon="@RowErrorLabels.TypeIcon(row.ErrorType)" Size="Size.Small" aria-hidden="true" />
+                                    <span>@RowErrorLabels.TypeLabel(row.ErrorType)</span>
+                                </span>
+                            </td>
+                            <td role="cell" class="col-msg">
+                                <p class="err-message">@row.ErrorMessage</p>
+                                <p class="err-codes">
+                                    @foreach (var errorCode in row.ErrorCodes)
+                                    {
+                                        <code title="@RowErrorLabels.Label(errorCode)">@errorCode</code>
+                                    }
+                                </p>
+                            </td>
+                            <td role="cell" class="col-raw">
+                                <code id="@RawId(row)" class="@RawClass(row, expanded)">@row.RawData</code>
+                                @if (row.RawData.Length > RawPreviewLength)
+                                {
+                                    <button type="button" class="raw-toggle" aria-expanded="@(expanded ? "true" : "false")"
+                                            aria-controls="@RawId(row)" @onclick="() => ToggleRaw(row.RowNumber)">
+                                        @(expanded ? "Daralt" : "Tamamını göster")
+                                    </button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    else if (_listing.IsLoaded && _error is null)
+    {
+        <div class="jobs-empty">
+            <MudIcon Icon="@Icons.Material.Outlined.FilterAltOff" Class="jobs-empty-icon" aria-hidden="true" />
+            <h3 class="jobs-empty-title">Bu türde hatalı satır yok</h3>
+            <p>Başka bir tür seçin ya da süzmeyi kaldırın.</p>
+        </div>
+    }
+    else if (_error is null)
+    {
+        <div class="jobs-loading" role="status">
+            <MudProgressCircular Indeterminate="true" Size="Size.Small" Color="Color.Primary" />
+            <span>Hatalı satırlar yükleniyor…</span>
+        </div>
+    }
+
+    @if (_listing.HasMore)
+    {
+        <div class="errs-more">
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@_busy" OnClick="LoadAsync"
+                       StartIcon="@Icons.Material.Filled.ExpandMore">
+                @(_busy ? "Yükleniyor…" : $"Daha fazla yükle ({ErrorListing.PageSize} satır)")
+            </MudButton>
+        </div>
+    }
+</section>
+
+@code {
+    private const string AllTypes = "all";
+
+    // A line longer than this gets the "Tamamını göster" toggle; shorter ones fit the preview anyway.
+    private const int RawPreviewLength = 80;
+
+    private readonly CancellationTokenSource _cts;
+    // Taken once: reading _cts.Token after Dispose would throw, and an answer can arrive after the page was left.
+    private readonly CancellationToken _ct;
+    private readonly ErrorListing _listing = new();
+    private readonly HashSet<int> _expanded = [];
+    private string _filter = AllTypes;
+    private bool _busy;
+    private string? _error;
+
+    public ErrorTable()
+    {
+        _cts = new CancellationTokenSource();
+        _ct = _cts.Token;
+    }
+
+    [Parameter, EditorRequired]
+    public Guid JobId { get; set; }
+
+    /// <summary>Rows rejected by validation (the job's failed rows); the filter shows how many each type holds.</summary>
+    [Parameter]
+    public int ValidationRows { get; set; }
+
+    [Parameter]
+    public int DuplicateRows { get; set; }
+
+    private int Total => _listing.Type switch
+    {
+        RowErrorLabels.Validation => ValidationRows,
+        RowErrorLabels.Duplicate => DuplicateRows,
+        _ => ValidationRows + DuplicateRows,
+    };
+
+    private string CountText => _listing.HasMore
+        ? $"{DisplayFormat.Count(_listing.Rows.Count)} / {DisplayFormat.Count(Total)} satır gösteriliyor"
+        : $"{DisplayFormat.Count(_listing.Rows.Count)} satır";
+
+    // Short lines wrap in full; only a long one is cut to a preview and gets the toggle.
+    private static string RawClass(ImportRowErrorDto row, bool expanded) =>
+        expanded || row.RawData.Length <= RawPreviewLength ? "raw is-open" : "raw";
+
+    private static string RawId(ImportRowErrorDto row) => "raw-" + row.RowNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    /// <summary>Loads the next page of the current filter (the first one when nothing is loaded yet).</summary>
+    private async Task LoadAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var version = _listing.Version;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var page = await Api.ListErrorsAsync(JobId, _listing.Type, _listing.NextCursor, ErrorListing.PageSize, _ct);
+            _listing.TryAppend(version, page);
+        }
+        catch (OperationCanceledException) when (_ct.IsCancellationRequested)
+        {
+            // The page was left while a request was in flight: nothing to show.
+        }
+        catch (ApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            // AuthSession is already signed out; the shell is sending the user to the login page.
+        }
+        catch (ApiException ex)
+        {
+            if (version == _listing.Version)
+            {
+                _error = ex.Message;
+            }
+        }
+        finally
+        {
+            // A newer request (another filter) owns the flag now.
+            if (version == _listing.Version)
+            {
+                _busy = false;
+            }
+        }
+    }
+
+    private async Task OnFilterChangedAsync(string value)
+    {
+        _filter = value;
+        _expanded.Clear();
+        _busy = false;
+        _listing.Reset(value == AllTypes ? null : value);
+        await LoadAsync();
+    }
+
+    private void ToggleRaw(int rowNumber)
+    {
+        if (!_expanded.Remove(rowNumber))
+        {
+            _expanded.Add(rowNumber);
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

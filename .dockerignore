@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+.git
+.vs
+.env
+.remember
+.superpowers
+TestResults
+.data
+*_1m.csv
+tests/
+docs/
+tools/
+samples/

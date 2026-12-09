@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\CustomerImport.Domain\CustomerImport.Domain.csproj" />
+    <ProjectReference Include="..\..\src\CustomerImport.Application\CustomerImport.Application.csproj" />
+    <ProjectReference Include="..\..\src\CustomerImport.Infrastructure\CustomerImport.Infrastructure.csproj" />
+    <!-- The Worker's Program is public too (the ASP.NET Core framework reference makes top-level Program public); the alias picks the Api's. -->
+    <ProjectReference Include="..\..\src\CustomerImport.Api\CustomerImport.Api.csproj" Aliases="api" />
+    <ProjectReference Include="..\..\src\CustomerImport.Worker\CustomerImport.Worker.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+
+</Project>

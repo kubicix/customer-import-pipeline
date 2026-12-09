@@ -1,0 +1,313 @@
+@page "/imports"
+@implements IAsyncDisposable
+@inject ImportApiClient Api
+@inject AuthSession Session
+@inject BrowserTime Time
+
+<PageTitle>İçe aktarmalar | Müşteri Aktarım</PageTitle>
+
+<header class="page-header">
+    <h1 class="page-title" tabindex="-1">İçe aktarmalar</h1>
+    <p class="page-lede">
+        @(Session.Role == "Admin"
+            ? "Yönetici olarak bütün kullanıcıların işlerini görürsünüz."
+            : "Yüklediğiniz dosyalar sırayla işlenir. Liste, sayfayı yenilemeden kendiliğinden güncellenir.")
+    </p>
+</header>
+
+<UploadDropZone OnUploaded="OnUploadedAsync" />
+
+<section class="jobs" aria-labelledby="jobs-title">
+    <div class="jobs-toolbar">
+        <div>
+            <h2 id="jobs-title" class="jobs-title">İşler</h2>
+            @if (_loaded && _loadError is null)
+            {
+                <p class="jobs-count">@(DisplayFormat.Count(_total)) iş</p>
+            }
+        </div>
+        <MudSelect T="string" Label="Duruma göre süz" Value="_status" ValueChanged="OnStatusChangedAsync"
+                   Variant="Variant.Outlined" Margin="Margin.Dense" Class="jobs-filter">
+            <MudSelectItem T="string" Value="@AllStatuses">Tümü</MudSelectItem>
+            @foreach (var status in ImportStatus.All)
+            {
+                <MudSelectItem T="string" Value="@status">@ImportStatus.Label(status)</MudSelectItem>
+            }
+        </MudSelect>
+    </div>
+
+    @if (_loadError is not null)
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="alert">
+            <span>İşler yüklenemedi. @_loadError</span>
+            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" OnClick="RetryAsync" Class="ml-2">Tekrar dene</MudButton>
+        </MudAlert>
+    }
+
+    @if (!_loaded)
+    {
+        <div class="jobs-loading" role="status">
+            <MudProgressCircular Indeterminate="true" Size="Size.Small" Color="Color.Primary" />
+            <span>İşler yükleniyor…</span>
+        </div>
+    }
+    else if (_items.Count == 0 && _loadError is null)
+    {
+        @if (_status == AllStatuses)
+        {
+            <div class="jobs-empty">
+                <MudIcon Icon="@Icons.Material.Outlined.Inbox" Class="jobs-empty-icon" aria-hidden="true" />
+                <h3 class="jobs-empty-title">Henüz dosya yüklenmedi</h3>
+                <p>Yukarıdaki alana bir CSV dosyası bırakarak ilk içe aktarmayı başlatın. Dosyanın ilk satırı şu başlıkları içermelidir:</p>
+                <pre class="csv-sample" tabindex="0" aria-label="Örnek CSV başlık satırı"><code>Customer ID,First Name,Last Name,National ID,Email,Phone,Birth Date,Created Date</code></pre>
+                <p class="jobs-empty-note">Kolonların sırası önemli değildir; ayraç virgül ya da noktalı virgül olabilir.</p>
+            </div>
+        }
+        else
+        {
+            <div class="jobs-empty">
+                <MudIcon Icon="@Icons.Material.Outlined.FilterAltOff" Class="jobs-empty-icon" aria-hidden="true" />
+                <h3 class="jobs-empty-title">“@ImportStatus.Label(_status)” durumunda iş yok</h3>
+                <p>Başka bir durum seçin ya da süzmeyi kaldırın.</p>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="ClearFilterAsync">Tüm işleri göster</MudButton>
+            </div>
+        }
+    }
+    else if (_items.Count > 0)
+    {
+        <div class="jobs-card">
+            <table class="jobs-table" role="table" aria-label="İçe aktarma işleri">
+                <thead role="rowgroup">
+                    <tr role="row">
+                        <th role="columnheader" scope="col" class="col-file">Dosya</th>
+                        <th role="columnheader" scope="col" class="col-status">Durum ve ilerleme</th>
+                        <th role="columnheader" scope="col" class="col-num">Toplam</th>
+                        <th role="columnheader" scope="col" class="col-num">Başarılı</th>
+                        <th role="columnheader" scope="col" class="col-num">Hatalı</th>
+                        <th role="columnheader" scope="col" class="col-num">Mükerrer</th>
+                        <th role="columnheader" scope="col" class="col-date">Yüklenme</th>
+                    </tr>
+                </thead>
+                <tbody role="rowgroup">
+                    @foreach (var job in _items)
+                    {
+                        <tr role="row" @key="job.Id">
+                            <td role="cell" class="col-file">
+                                <a class="job-name" href="@($"/imports/{job.Id}")" title="@job.FileName">@job.FileName</a>
+                                <div class="job-meta">
+                                    <span>@job.JobNumber</span>
+                                    <span>@DisplayFormat.FileSize(job.FileSizeBytes)</span>
+                                </div>
+                                @if (job.Status == ImportStatus.Failed && (job.FailureCode is not null || job.FailureReason is not null))
+                                {
+                                    <p class="job-failure">
+                                        <span>@ApiErrorMessages.For(job.FailureCode, job.FailureReason)</span>
+                                        @if (job.FailureCode is not null)
+                                        {
+                                            <code>@job.FailureCode</code>
+                                        }
+                                    </p>
+                                }
+                            </td>
+                            <td role="cell" class="col-status">
+                                <StatusChip Status="@job.Status" />
+                                <ImportProgress Job="job" />
+                            </td>
+                            <td role="cell" class="col-num" data-label="Toplam">@DisplayFormat.Count(job.TotalRows)</td>
+                            <td role="cell" class="col-num" data-label="Başarılı">@DisplayFormat.Count(job.SuccessRows)</td>
+                            <td role="cell" class="col-num" data-label="Hatalı">@DisplayFormat.Count(job.FailedRows)</td>
+                            <td role="cell" class="col-num" data-label="Mükerrer">@DisplayFormat.Count(job.DuplicateRows)</td>
+                            <td role="cell" class="col-date" data-label="Yüklenme">
+                                <time datetime="@job.UploadedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture)">@Time.Format(job.UploadedAt)</time>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        @if (TotalPages > 1)
+        {
+            <nav class="jobs-pager" aria-label="Sayfalama">
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_page <= 1)" OnClick="PreviousPageAsync"
+                           StartIcon="@Icons.Material.Filled.ChevronLeft">Önceki</MudButton>
+                <span class="jobs-page" aria-live="polite">Sayfa @DisplayFormat.Count(_page) / @DisplayFormat.Count(TotalPages)</span>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_page >= TotalPages)" OnClick="NextPageAsync"
+                           EndIcon="@Icons.Material.Filled.ChevronRight">Sonraki</MudButton>
+            </nav>
+        }
+    }
+</section>
+
+@code {
+    private const string AllStatuses = "all";
+    private const int PageSize = 20;
+
+    private readonly CancellationTokenSource _cts;
+    // Taken once: reading _cts.Token after DisposeAsync would throw, and an upload can finish after the page was left.
+    private readonly CancellationToken _ct;
+    private PeriodicTimer? _timer;
+    private Task _polling = Task.CompletedTask;
+    private IReadOnlyList<ImportJobDto> _items = [];
+    private long _total;
+    private int _page = 1;
+    private string _status = AllStatuses;
+    private bool _loaded;
+    private string? _loadError;
+    private int _requestId;
+
+    public Imports()
+    {
+        _cts = new CancellationTokenSource();
+        _ct = _cts.Token;
+    }
+
+    private int TotalPages => (int)Math.Max(1, (_total + PageSize - 1) / PageSize);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // Here and not in OnInitializedAsync: the date formatting goes through JS interop.
+        if (await RefreshAsync(_ct))
+        {
+            _timer = new PeriodicTimer(ImportPolling.IntervalFor(_items));
+            _polling = PollAsync(_timer, _ct);
+        }
+    }
+
+    // One timer for the page's lifetime; after every refresh its period follows what is on screen.
+    private async Task PollAsync(PeriodicTimer timer, CancellationToken ct)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (!await RefreshAsync(ct))
+                {
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            // The page was left.
+        }
+    }
+
+    /// <summary>Loads the current page. Returns false when the session ended and polling should stop.</summary>
+    private async Task<bool> RefreshAsync(CancellationToken ct)
+    {
+        // Poll, filter, pager and upload can all start a load; only the newest one may write its answer to the page.
+        var id = Interlocked.Increment(ref _requestId);
+        try
+        {
+            var result = await Api.ListAsync(_status == AllStatuses ? null : _status, _page, PageSize, ct);
+            if (id != _requestId)
+            {
+                return true;
+            }
+
+            if (result.Items.Count == 0 && result.TotalCount > 0 && _page > 1)
+            {
+                // The last page emptied while it was open: step back to the new last one.
+                _page = (int)Math.Max(1, (result.TotalCount + PageSize - 1) / PageSize);
+                return await RefreshAsync(ct);
+            }
+
+            await Time.PrepareAsync(result.Items.Select(job => job.UploadedAt));
+            if (id != _requestId)
+            {
+                return true;
+            }
+
+            _items = result.Items;
+            _total = result.TotalCount;
+            _loadError = null;
+            _loaded = true;
+            try
+            {
+                _timer?.Period = ImportPolling.IntervalFor(_items);
+            }
+            catch (ObjectDisposedException)
+            {
+                // The page was left between the answer and here.
+                return false;
+            }
+
+            await InvokeAsync(StateHasChanged);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The page was left while a load was in flight (or an upload finished afterwards): nothing to show.
+            return false;
+        }
+        catch (ApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            // AuthSession is already signed out; the shell is sending the user to the login page.
+            return false;
+        }
+        catch (ApiException ex)
+        {
+            if (id == _requestId)
+            {
+                _loadError = ex.Message;
+                _loaded = true;
+                await InvokeAsync(StateHasChanged);
+            }
+
+            return true;
+        }
+    }
+
+    private async Task OnStatusChangedAsync(string status)
+    {
+        _status = status;
+        _page = 1;
+        await RefreshAsync(_ct);
+    }
+
+    private Task ClearFilterAsync() => OnStatusChangedAsync(AllStatuses);
+
+    private async Task PreviousPageAsync()
+    {
+        _page = Math.Max(1, _page - 1);
+        await RefreshAsync(_ct);
+    }
+
+    private async Task NextPageAsync()
+    {
+        _page = Math.Min(TotalPages, _page + 1);
+        await RefreshAsync(_ct);
+    }
+
+    private Task RetryAsync() => RefreshAsync(_ct);
+
+    // A new upload is the newest job: show the first page of all jobs, where it appears.
+    private async Task OnUploadedAsync()
+    {
+        _status = AllStatuses;
+        _page = 1;
+        await RefreshAsync(_ct);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _cts.CancelAsync();
+        _timer?.Dispose();
+        try
+        {
+            await _polling;
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected: the loop was cancelled above.
+        }
+
+        _cts.Dispose();
+    }
+}

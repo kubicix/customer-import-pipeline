@@ -1,0 +1,26 @@
+@page "/"
+@inject AuthSession Session
+
+<PageTitle>Ana sayfa | Müşteri Aktarım</PageTitle>
+
+<header class="page-header">
+    <h1 class="page-title" tabindex="-1">Hoş geldiniz, @Session.UserName</h1>
+    <p class="page-lede">
+        @(Session.Role == "Admin"
+            ? "Yönetici olarak bütün kullanıcıların içe aktarma işlerini görürsünüz."
+            : "Yüklediğiniz içe aktarma işlerini buradan takip edersiniz.")
+    </p>
+</header>
+
+<MudPaper Outlined="true" Class="start-card">
+    <MudIcon Icon="@Icons.Material.Outlined.UploadFile" Class="start-card-icon" aria-hidden="true" />
+    <div class="start-card-body">
+        <h2 class="start-card-title">Bir müşteri dosyası içe aktarın</h2>
+        <p>
+            CSV dosyasını yükleyin; satırlar arka planda doğrulanıp kaydedilir. İlerlemeyi, sonucu ve hatalı
+            satırları iş ayrıntısında görürsünüz.
+        </p>
+        <MudButton Href="imports" Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Outlined.ListAlt">İçe aktarmaları aç</MudButton>
+    </div>
+</MudPaper>

@@ -1,0 +1,46 @@
+@using System.Globalization
+@* Rejected rows per error code as horizontal bars. The number is written next to every bar; the bar only adds scale. *@
+@if (Items.Count == 0)
+{
+    <p class="muted">Hata kodu dağılımı yok.</p>
+}
+else
+{
+    var max = Math.Max(1, Items.Max(item => item.Count));
+    <ul class="bd" aria-label="Hata kodlarına göre satır sayısı">
+        @foreach (var item in Items)
+        {
+            var description = RowErrorLabels.Description(item.Code);
+            var label = RowErrorLabels.Label(item.Code);
+            var width = Math.Max(1.5, 100d * item.Count / max);
+            <li class="bd-row" @key="item.Code">
+                <div class="bd-head">
+                    <span class="bd-label">@label</span>
+                    <span class="bd-count">@DisplayFormat.Count(item.Count)</span>
+                </div>
+                <div class="bd-track" aria-hidden="true">
+                    <div class="bd-fill @(IsDuplicate(item.Code) ? "bd-duplicate" : "bd-validation")"
+                         style="width: @(width.ToString("0.#", CultureInfo.InvariantCulture))%"></div>
+                </div>
+                <p class="bd-meta">
+                    @if (description is not null)
+                    {
+                        <span>@description</span>
+                    }
+                    @if (label != item.Code)
+                    {
+                        <code>@item.Code</code>
+                    }
+                </p>
+            </li>
+        }
+    </ul>
+    <p class="bd-note">Birden fazla kuralı bozan satır her kod için ayrı sayılır; adetlerin toplamı hatalı satır sayısını aşabilir.</p>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ErrorCodeCount> Items { get; set; } = [];
+
+    private static bool IsDuplicate(string code) => code.StartsWith("DUPLICATE_", StringComparison.Ordinal);
+}

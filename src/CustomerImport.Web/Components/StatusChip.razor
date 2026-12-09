@@ -1,0 +1,10 @@
+@* A job status as icon + text; the colour only reinforces what the words already say. Reused by the detail page. *@
+<span class="status-chip status-@ImportStatus.Key(Status)">
+    <MudIcon Icon="@ImportStatus.Icon(Status)" Size="Size.Small" aria-hidden="true" />
+    <span>@ImportStatus.Label(Status)</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Status { get; set; } = "";
+}

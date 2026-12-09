@@ -1,0 +1,116 @@
+name: customer-import
+
+x-sql-log: &sql-log-level
+  Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Warning
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    # Also restarted: api and worker coming back after a crash or a Docker restart need their database.
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: customer_import
+      POSTGRES_USER: customer_import
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U customer_import -d customer_import"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrator:
+    build:
+      context: .
+      dockerfile: src/CustomerImport.Migrator/Dockerfile
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *sql-log-level
+      ConnectionStrings__Postgres: Host=postgres;Database=customer_import;Username=customer_import;Password=${POSTGRES_PASSWORD}
+      Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:?copy .env.example to .env}
+      Seed__OperatorPassword: ${SEED_OPERATOR_PASSWORD:?copy .env.example to .env}
+
+  api:
+    build:
+      context: .
+      dockerfile: src/CustomerImport.Api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    ports:
+      - "${API_PORT:-5080}:8080"
+    environment:
+      <<: *sql-log-level
+      ConnectionStrings__Postgres: Host=postgres;Database=customer_import;Username=customer_import;Password=${POSTGRES_PASSWORD}
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?copy .env.example to .env}
+      Api__ExposeDocs: "true"
+      # The Web UI's browser code calls the Api directly (uploads, report downloads).
+      Cors__AllowedOrigins__0: http://localhost:${WEB_PORT:-5081}
+      Import__StoragePath: /data/uploads
+    volumes:
+      - uploads:/data/uploads
+    healthcheck:
+      # The aspnet image has no curl or wget; bash's /dev/tcp is enough for a status-line check.
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/localhost/8080 && printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && head -n1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: src/CustomerImport.Worker/Dockerfile
+    # A crashed worker comes back and reclaims its job once the lease expires.
+    restart: unless-stopped
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    mem_limit: 512m
+    # Longer than the host's 30 s ShutdownTimeout, so ReleaseAsync can finish on docker stop.
+    stop_grace_period: 35s
+    environment:
+      <<: *sql-log-level
+      ConnectionStrings__Postgres: Host=postgres;Database=customer_import;Username=customer_import;Password=${POSTGRES_PASSWORD}
+      Import__StoragePath: /data/uploads
+      DOTNET_gcServer: "0"
+    volumes:
+      - uploads:/data/uploads
+
+  web:
+    build:
+      context: .
+      dockerfile: src/CustomerImport.Web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-5081}:8080"
+    environment:
+      # Server -> Api inside the compose network; browser -> Api through the published port.
+      Api__InternalBaseUrl: http://api:8080
+      Api__PublicBaseUrl: http://localhost:${API_PORT:-5080}
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/localhost/8080 && printf 'GET /health/live HTTP/1.0\r\n\r\n' >&3 && head -n1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  pgdata:
+  uploads:
