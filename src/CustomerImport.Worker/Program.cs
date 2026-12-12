@@ -1,6 +1,8 @@
 using CustomerImport.Worker;
+using Microsoft.AspNetCore.Builder;
 
-var builder = Host.CreateApplicationBuilder(args);
+// A web host only for /health/live: Azure App Service restarts a container that answers no HTTP request on its port.
+var builder = WebApplication.CreateBuilder(args);
 
 // One JSON object per line, UTC timestamps; the scopes carry JobId/JobNumber/Attempt into every job log line.
 builder.Logging.AddJsonConsole(o =>
@@ -13,5 +15,6 @@ builder.Logging.AddJsonConsole(o =>
 // The connection string comes from the environment (ConnectionStrings__Postgres), never from appsettings.
 builder.Services.AddImportWorker(builder.Configuration);
 
-var host = builder.Build();
-await host.RunAsync();
+var app = builder.Build();
+app.MapGet("/health/live", () => "Healthy");
+await app.RunAsync();
