@@ -1,12 +1,14 @@
-# Infrastructure as code: Terraform and Bicep
+# Infrastructure as code: Terraform, Bicep and App Service
 
 [scripts/azure/deploy.ps1](../scripts/azure/deploy.ps1) builds the stack step by step with `az` CLI commands. This
-folder also defines the same stack with two declarative tools:
+folder also defines the same stack with two declarative tools; a third folder deploys the same app to App Service
+instead of Container Apps ([below](#terraform-app-service)):
 
 | Folder | Tool | Resource group | Region |
 |---|---|---|---|
 | [terraform/](terraform/) | Terraform 1.17, `azurerm` 4.x + `azapi` 2.x | `rg-custimp-terraform` | North Europe |
 | [bicep/](bicep/) | Bicep, `az deployment group create` | `rg-custimp-bicep` | North Europe |
+| [terraform-appservice/](terraform-appservice/) | Terraform 1.17, `azurerm` 4.x + `azapi` 2.x; App Service | `rg-custimp-appservice` | Sweden Central (apps), UK South (data) |
 
 Each stack has its own PostgreSQL, registry, Key Vault, managed identity and file share; the app names are separate
 too (`ca-tf-*`, `ca-bcp-*`). The only shared piece is the Container Apps environment (`cae-custimp`): a Free Trial
@@ -71,6 +73,25 @@ created:
   ```
 
   The vault stays in soft-delete for 7 days.
+
+## Terraform: App Service
+
+[terraform-appservice/](terraform-appservice/) deploys the same application to **Azure App Service** instead of
+Container Apps: Api, Web and Worker on one Linux App Service plan (`B2`), the Migrator in Azure Container Instances.
+It shares nothing with the other stacks and has its own resource group (`rg-custimp-appservice`); the apps run in
+Sweden Central and the data side in UK South. Images are built inside the registry with `az acr build`, so no Docker is needed.
+
+```bash
+cd infra/terraform-appservice
+export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+terraform init
+terraform plan -var "image_tag=$(git rev-parse --short HEAD)" -out tfplan
+terraform apply tfplan
+```
+
+Architecture, deployment steps, region and plan choice, and the diagrams:
+[docs/azure-app-service.md](../docs/azure-app-service.md). Teardown: `terraform destroy -var "image_tag=..."`; it is
+independent of the other stacks.
 
 ## Teardown order
 

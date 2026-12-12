@@ -24,7 +24,8 @@ by the API, and a Blazor UI sits on top of it.
 - **Production concerns.** JWT auth with Admin/Operator roles and per-owner access, rate limiting, RFC 9457
   ProblemDetails errors, structured JSON logs, health checks, OpenAPI + Scalar docs, CI.
 - **Deployed to Azure.** The same images run on Azure Container Apps with PostgreSQL Flexible Server, Key Vault and
-  managed identity, defined in Terraform and Bicep ([architecture diagram](#deploying-to-azure)).
+  managed identity, defined in Terraform and Bicep ([architecture diagram](#deploying-to-azure)), and on Azure App
+  Service, also with Terraform ([App Service](#app-service)).
 
 ## Documentation
 
@@ -33,6 +34,7 @@ by the API, and a Blazor UI sits on top of it.
 - [Performance measurements](docs/performance.md) and [raw benchmark records](docs/benchmarks/README.md)
 - [Sample data](samples/README.md)
 - [Infrastructure as code (Terraform, Bicep)](infra/README.md)
+- [Azure App Service deployment (Terraform)](docs/azure-app-service.md)
 
 ## Tech stack
 
@@ -198,8 +200,9 @@ user; an Operator sees only their own jobs, an Admin sees all of them.
 ## Deploying to Azure
 
 The system has been deployed to Microsoft Azure and tested end to end there: the 10,000-row sample imported with the
-same result as locally (9,500 / 300 / 200). No application code changes: Azure runs the same four images as Docker
-Compose.
+same result as locally (9,500 / 300 / 200). Azure runs the same four images as Docker Compose. The Container Apps
+stacks needed no application code changes; for App Service the Worker gained a `GET /health/live` endpoint
+([below](#app-service)).
 
 ![Azure architecture](docs/images/azure-architecture.png)
 
@@ -246,6 +249,20 @@ Bicep steps and teardown are in [infra/README.md](infra/README.md). The diagram 
 [docs/diagrams/azure_architecture.py](docs/diagrams/azure_architecture.py) with the
 [diagrams](https://diagrams.mingrammer.com/) library.
 
+### App Service
+
+The same application also runs on **Azure App Service**, deployed with one `terraform apply` from
+[infra/terraform-appservice](infra/terraform-appservice): Api, Web and Worker as container web apps on one Linux
+`B2` plan, the Migrator as a one-off Azure Container Instances run, and the images built inside the registry with
+`az acr build`, so the deploying machine needs no Docker. App Service restarts a container that answers no HTTP
+request, so the Worker now serves `GET /health/live`. The 10,000-row sample imported with the same 9,500 / 300 / 200
+result.
+
+![Customer CSV import on Azure App Service](docs/diagrams/azure-app-service-architecture.svg)
+
+Architecture, the four deployment steps, why the apps and the database ended up in different regions, and the
+known shortcuts: [docs/azure-app-service.md](docs/azure-app-service.md).
+
 ## Tests
 
 Integration tests start a throwaway `postgres:17-alpine` container with Testcontainers, so Docker must be running.
@@ -279,7 +296,7 @@ samples/customers_10k.csv         10,000-row sample file.
 db/schema.sql                     Idempotent SQL schema generated from the EF migration.
 scripts/load-test.ps1             1M-row load test (results in docs/performance.md).
 scripts/azure/                    az CLI deployment script and Key Vault Bicep module.
-infra/                            Terraform and Bicep definitions of the Azure stack.
+infra/                            Terraform and Bicep definitions of the Azure stack, plus an App Service version.
 docker-compose.yml                postgres, migrator, api, worker, web.
 ```
 
